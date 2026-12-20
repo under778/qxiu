@@ -31,12 +31,23 @@ jobs:
             libtinfo5 libffi-dev libssl-dev \
             build-essential ccache cmake
 
-      - name: 配置 Git 超时与重试
+      - name: 配置 Git 网络参数
         run: |
+          git config --global http.version HTTP/1.1
           git config --global http.postBuffer 524288000
           git config --global http.lowSpeedLimit 1000
           git config --global http.lowSpeedTime 60
           git config --global url."https://github.com/".insteadOf git://github.com/
+
+      - name: 预克隆 jpeg 仓库并配置本地重定向
+        run: |
+          rm -rf "$HOME/jpeg_cache"
+          git clone -b v9e-SDL https://github.com/libsdl-org/jpeg.git "$HOME/jpeg_cache"
+          cd "$HOME/jpeg_cache"
+          git submodule update --init --recursive || true
+          git config --global url."file://$HOME/jpeg_cache".insteadOf "https://github.com/libsdl-org/jpeg.git"
+          echo "=== 验证重定向规则 ==="
+          git config --global --get-regexp url
 
       - name: 缓存 Buildozer 下载目录
         uses: actions/cache@v4
@@ -83,6 +94,8 @@ jobs:
         run: |
           ANDROID_PY=$(python -c "import buildozer.targets.android as m; print(m.__file__)")
           sed -i -E 's|(self\._android_update_sdk\(f"build-tools;\{latest_v_build_tools\}"\))|\# \1|' "$ANDROID_PY"
+          echo "补丁后的相关代码行："
+          grep -n "build-tools" "$ANDROID_PY" | head -n 5
 
       - name: 清理历史构建产物
         run: |
