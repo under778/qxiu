@@ -128,7 +128,7 @@ class ZhuJiemian(FloatLayout):
         """
         if self.bgm_yinpin is None:
             # 按顺序查找，找到哪个就用哪个
-            lujing = zhaoziyuan(['bgm.mp3', 'bgm.wav'])
+            lujing = zhaoziyuan(['bgm.ogg', 'bgm.wav'])
             if lujing:
                 self.bgm_yinpin = SoundLoader.load(lujing)
 
