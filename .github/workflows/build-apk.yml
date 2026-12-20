@@ -1,152 +1,26 @@
-name: Build Kivy APK
+[app]
+title = 长垣规则和Q修到底谁更强？
+package.name = changyuanqxiu
+package.domain = org.example
 
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
+source.dir = .
+source.include_exts = py,png,jpg,kv,atlas,ogg,wav,ttf
+source.include_patterns = lisan.jpg,lisan.png,ziti.ttf,bgm.ogg,bgm.wav,a.ogg,a.wav
 
-jobs:
-  build-android:
-    runs-on: ubuntu-22.04
-    timeout-minutes: 180
+version = 0.1
+requirements = python3==3.11.7, hostpython3==3.12.7, kivy==2.3.1
 
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
+orientation = portrait
+fullscreen = 0
 
-      - name: 安装 Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.10'
+android.api = 34
+android.minapi = 21
+android.ndk = 25b
+android.build_tools_version = 35.0.0
+android.skip_update = True
+android.accept_sdk_license = True
+android.archs = arm64-v8a
 
-      - name: 安装系统依赖
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            python3-pip python3-dev python3-venv \
-            git zip unzip wget \
-            openjdk-17-jdk \
-            autoconf libtool pkg-config \
-            zlib1g-dev libncurses5-dev libncursesw5-dev \
-            libtinfo5 libffi-dev libssl-dev \
-            build-essential ccache cmake
+p4a.source_dir = /home/runner/p4a
 
-      - name: 配置 Git 网络参数
-        run: |
-          git config --global http.version HTTP/1.1
-          git config --global http.postBuffer 524288000
-          git config --global core.compression 0
-          git config --global http.lowSpeedLimit 1000
-          git config --global http.lowSpeedTime 120
-          git config --global url."https://github.com/".insteadOf git://github.com/
-
-      # =============================================================
-      # 1. 预克隆 jpeg 仓库到本地固定路径
-      # =============================================================
-      - name: 预克隆 jpeg 仓库到本地固定路径
-        run: |
-          rm -rf "$HOME/jpeg_cache"
-          git clone --depth 1 -b v9e-SDL https://github.com/libsdl-org/jpeg.git "$HOME/jpeg_cache"
-          echo "jpeg 仓库已克隆到 $HOME/jpeg_cache"
-
-      - name: 缓存 Buildozer 下载目录
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.buildozer/download_cache
-            ~/.buildozer/android/platform/python-for-android
-          key: ${{ runner.os }}-buildozer-${{ hashFiles('buildozer.spec') }}
-          restore-keys: |
-            ${{ runner.os }}-buildozer-
-
-      - name: 设置 JAVA_HOME
-        run: |
-          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> $GITHUB_ENV
-          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> $GITHUB_PATH
-
-      - name: 安装 Buildozer
-        run: |
-          python -m pip install --upgrade pip
-          pip install --upgrade buildozer cython
-
-      - name: 预装 Android SDK 与正确的 build-tools
-        run: |
-          set -e
-          SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDK_ROOT"
-          cd "$SDK_ROOT"
-
-          if [ ! -d "$SDK_ROOT/tools" ]; then
-            wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip
-            unzip -q commandlinetools-linux-6514223_latest.zip
-            rm commandlinetools-linux-6514223_latest.zip
-          fi
-
-          SDKMANAGER="$SDK_ROOT/tools/bin/sdkmanager"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
-
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-34" \
-            "build-tools;35.0.0" > /dev/null
-
-      - name: 给 Buildozer 打补丁，禁用 build-tools 自动安装
-        run: |
-          ANDROID_PY=$(python -c "import buildozer.targets.android as m; print(m.__file__)")
-          sed -i -E 's|(self\._android_update_sdk\(f"build-tools;\{latest_v_build_tools\}"\))|\# \1|' "$ANDROID_PY"
-
-      # =============================================================
-      # 2. 修改 p4a 的 sdl2_image recipe，禁用网络克隆，改为从本地复制
-      # =============================================================
-      - name: 修改 p4a 的 sdl2_image recipe，禁用网络克隆
-        run: |
-          SDL2_IMAGE_RECIPE=$(find $HOME/.buildozer/android/platform/python-for-android -name "__init__.py" -path "*/recipes/sdl2_image/*")
-          if [ -z "$SDL2_IMAGE_RECIPE" ]; then
-            echo "错误：未找到 sdl2_image recipe 文件"
-            exit 1
-          fi
-          
-          echo "找到 recipe 文件: $SDL2_IMAGE_RECIPE"
-          
-          # 使用 sed 查找并替换 git clone 命令。
-          # 注意：具体的命令格式可能需要根据 p4a 版本微调。
-          sed -i "s|shprint(sh.git, 'clone', 'https://github.com/libsdl-org/jpeg.git'.*|shprint(sh.cp, '-r', '$HOME/jpeg_cache', jpeg_dir)|" "$SDL2_IMAGE_RECIPE"
-          
-          echo "=== 修改后的相关代码行 ==="
-          grep -n "jpeg_cache\|cp -r\|git.*clone" "$SDL2_IMAGE_RECIPE" | head -n 5
-
-      - name: 清理历史构建产物
-        run: |
-          rm -rf .buildozer bin build.log
-
-      - name: 构建 APK
-        run: |
-          yes | buildozer android debug 2>&1 | tee build.log
-
-      - name: 查找生成的 APK
-        id: find_apk
-        if: success()
-        run: |
-          APK_PATH=$(find . -name "*.apk" -type f | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "错误：未找到 APK"
-            exit 1
-          fi
-          echo "找到 APK: $APK_PATH"
-          echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
-
-      - name: 上传 APK
-        if: success() && steps.find_apk.outputs.apk_path != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: changyuan-qxiu-apk
-          path: ${{ steps.find_apk.outputs.apk_path }}
-          if-no-files-found: error
-
-      - name: 失败时上传构建日志
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
-          if-no-files-found: ignore
+log_level = 2
