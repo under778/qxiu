@@ -31,9 +31,6 @@ jobs:
             libtinfo5 libffi-dev libssl-dev \
             build-essential ccache cmake
 
-      # =============================================================
-      # 1. 优化 Git 网络配置，提高稳定性
-      # =============================================================
       - name: 配置 Git 网络参数
         run: |
           git config --global http.version HTTP/1.1
@@ -44,25 +41,14 @@ jobs:
           git config --global url."https://github.com/".insteadOf git://github.com/
 
       # =============================================================
-      # 2. 预克隆 jpeg 仓库并配置本地重定向，彻底绕过 p4a 的网络克隆
+      # 1. 预克隆 jpeg 仓库到本地固定路径
       # =============================================================
-      - name: 预克隆 jpeg 仓库并配置本地重定向
+      - name: 预克隆 jpeg 仓库到本地固定路径
         run: |
-          # 清理旧的缓存，避免残留
           rm -rf "$HOME/jpeg_cache"
-          
-          # 克隆 jpeg 仓库到本地缓存，使用浅克隆减少数据量
           git clone --depth 1 -b v9e-SDL https://github.com/libsdl-org/jpeg.git "$HOME/jpeg_cache"
-          
-          # 将 p4a 对 jpeg 仓库的远程请求重定向到本地缓存
-          git config --global url."file://$HOME/jpeg_cache".insteadOf "https://github.com/libsdl-org/jpeg.git"
-          
-          echo "=== 验证重定向规则 ==="
-          git config --global --get-regexp url
+          echo "jpeg 仓库已克隆到 $HOME/jpeg_cache"
 
-      # =============================================================
-      # 3. 缓存 Buildozer 下载目录，加速后续构建
-      # =============================================================
       - name: 缓存 Buildozer 下载目录
         uses: actions/cache@v4
         with:
@@ -108,6 +94,26 @@ jobs:
         run: |
           ANDROID_PY=$(python -c "import buildozer.targets.android as m; print(m.__file__)")
           sed -i -E 's|(self\._android_update_sdk\(f"build-tools;\{latest_v_build_tools\}"\))|\# \1|' "$ANDROID_PY"
+
+      # =============================================================
+      # 2. 修改 p4a 的 sdl2_image recipe，禁用网络克隆，改为从本地复制
+      # =============================================================
+      - name: 修改 p4a 的 sdl2_image recipe，禁用网络克隆
+        run: |
+          SDL2_IMAGE_RECIPE=$(find $HOME/.buildozer/android/platform/python-for-android -name "__init__.py" -path "*/recipes/sdl2_image/*")
+          if [ -z "$SDL2_IMAGE_RECIPE" ]; then
+            echo "错误：未找到 sdl2_image recipe 文件"
+            exit 1
+          fi
+          
+          echo "找到 recipe 文件: $SDL2_IMAGE_RECIPE"
+          
+          # 使用 sed 查找并替换 git clone 命令。
+          # 注意：具体的命令格式可能需要根据 p4a 版本微调。
+          sed -i "s|shprint(sh.git, 'clone', 'https://github.com/libsdl-org/jpeg.git'.*|shprint(sh.cp, '-r', '$HOME/jpeg_cache', jpeg_dir)|" "$SDL2_IMAGE_RECIPE"
+          
+          echo "=== 修改后的相关代码行 ==="
+          grep -n "jpeg_cache\|cp -r\|git.*clone" "$SDL2_IMAGE_RECIPE" | head -n 5
 
       - name: 清理历史构建产物
         run: |
