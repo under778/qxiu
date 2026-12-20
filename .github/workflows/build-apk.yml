@@ -56,23 +56,26 @@ jobs:
 
           SDKMANAGER="$SDK_ROOT/tools/bin/sdkmanager"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+
+          # 与 buildozer.spec 中的 android.api = 34 对齐
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
             "platform-tools" \
-            "platforms;android-35" \
+            "platforms;android-34" \
             "build-tools;35.0.0" > /dev/null
 
           echo "=== build-tools 目录 ==="
           ls -la "$SDK_ROOT/build-tools/"
+          echo "=== platforms 目录 ==="
+          ls -la "$SDK_ROOT/platforms/"
 
-      # =================================================================
-      # 关键补丁：注释掉 Buildozer 自动安装 build-tools 的那行代码
-      # =================================================================
+      # =============================================================
+      # 给 Buildozer 打补丁：禁用它对 build-tools 的自动安装逻辑
+      # 否则会去追逐 build-tools;38.0.0rc2 这个不存在的包
+      # =============================================================
       - name: 给 Buildozer 打补丁，禁用 build-tools 自动安装
         run: |
           ANDROID_PY=$(python -c "import buildozer.targets.android as m; print(m.__file__)")
           echo "目标文件: $ANDROID_PY"
-          # 将包含 "build-tools;{latest_v_build_tools}" 的那一行注释掉
-          # 匹配模式：self._android_update_sdk(f"build-tools;{latest_v_build_tools}")
           sed -i -E 's|(self\._android_update_sdk\(f"build-tools;\{latest_v_build_tools\}"\))|\# \1|' "$ANDROID_PY"
           echo "补丁后的相关代码行："
           grep -n "build-tools" "$ANDROID_PY" | head -n 5
