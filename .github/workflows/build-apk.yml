@@ -1,26 +1,147 @@
-[app]
-title = 长垣规则和Q修到底谁更强？
-package.name = changyuanqxiu
-package.domain = org.example
+name: Build Kivy APK
 
-source.dir = .
-source.include_exts = py,png,jpg,kv,atlas,ogg,wav,ttf
-source.include_patterns = lisan.jpg,lisan.png,ziti.ttf,bgm.ogg,bgm.wav,a.ogg,a.wav
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
 
-version = 0.1
-requirements = python3==3.11.7, hostpython3==3.12.7, kivy==2.3.1
+jobs:
+  build-android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 180
 
-orientation = portrait
-fullscreen = 0
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-android.api = 34
-android.minapi = 21
-android.ndk = 25b
-android.build_tools_version = 35.0.0
-android.skip_update = True
-android.accept_sdk_license = True
-android.archs = arm64-v8a
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
 
-p4a.source_dir = /home/runner/p4a
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            python3-pip python3-dev python3-venv \
+            git zip unzip wget \
+            openjdk-17-jdk \
+            autoconf libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev \
+            libtinfo5 libffi-dev libssl-dev \
+            build-essential ccache cmake
 
-log_level = 2
+      - name: Setup JAVA_HOME
+        run: |
+          echo "JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64" >> $GITHUB_ENV
+          echo "/usr/lib/jvm/java-17-openjdk-amd64/bin" >> $GITHUB_PATH
+
+      - name: Configure Git network options
+        run: |
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          git config --global core.compression 0
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 120
+          git config --global url."https://github.com/".insteadOf git://github.com/
+
+      - name: Preclone p4a and jpeg, patch sdl2_image recipe
+        run: |
+          rm -rf /home/runner/p4a
+          rm -rf /home/runner/jpeg_cache
+
+          git clone -b master --single-branch https://github.com/kivy/python-for-android.git /home/runner/p4a
+          git clone --depth 1 -b v9e-SDL https://github.com/libsdl-org/jpeg.git /home/runner/jpeg_cache
+
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('/home/runner/p4a/pythonforandroid/recipes/sdl2_image/__init__.py')
+          if not p.exists():
+              raise SystemExit('ERROR: sdl2_image recipe not found: %s' % p)
+          s = p.read_text()
+          old = 'https://github.com/libsdl-org/jpeg.git'
+          new = 'file:///home/runner/jpeg_cache'
+          if old not in s:
+              print('WARNING: jpeg git URL not found in recipe, may be using different URL')
+          s2 = s.replace(old, new)
+          p.write_text(s2)
+          print('Patched recipe:', p)
+          for i, line in enumerate(s2.splitlines(), 1):
+              if 'jpeg' in line and ('clone' in line or 'file://' in line or 'http' in line):
+                  print(i, line)
+          PY
+
+          git config --global url."file:///home/runner/jpeg_cache".insteadOf "https://github.com/libsdl-org/jpeg.git"
+
+      - name: Install Buildozer
+        run: |
+          python -m pip install --upgrade pip
+          pip install --upgrade buildozer cython
+
+      - name: Preinstall Android SDK and build-tools
+        run: |
+          set -e
+          SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_ROOT"
+          cd "$SDK_ROOT"
+
+          if [ ! -d "$SDK_ROOT/tools" ]; then
+            wget -q https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip
+            unzip -q commandlinetools-linux-6514223_latest.zip
+            rm commandlinetools-linux-6514223_latest.zip
+          fi
+
+          SDKMANAGER="$SDK_ROOT/tools/bin/sdkmanager"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-34" \
+            "build-tools;35.0.0" > /dev/null
+
+          echo "SDK build-tools:"
+          ls -la "$SDK_ROOT/build-tools/"
+          echo "SDK platforms:"
+          ls -la "$SDK_ROOT/platforms/"
+
+      - name: Patch Buildozer to disable auto build-tools installation
+        run: |
+          ANDROID_PY=$(python -c "import buildozer.targets.android as m; print(m.__file__)")
+          echo "Buildozer android target: $ANDROID_PY"
+          sed -i -E 's|(self\._android_update_sdk\(f"build-tools;\{latest_v_build_tools\}"\))|\# \1|' "$ANDROID_PY"
+          echo "Patched lines:"
+          grep -n "build-tools" "$ANDROID_PY" | head -n 10 || true
+
+      - name: Clean previous build output
+        run: |
+          rm -rf .buildozer bin build.log
+
+      - name: Build APK
+        run: |
+          yes | buildozer android debug 2>&1 | tee build.log
+
+      - name: Find generated APK
+        id: find_apk
+        run: |
+          APK_PATH=$(find . -name "*.apk" -type f | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "ERROR: APK not found"
+            exit 1
+          fi
+          echo "APK_PATH=$APK_PATH"
+          echo "apk_path=$APK_PATH" >> $GITHUB_OUTPUT
+
+      - name: Upload APK artifact
+        if: steps.find_apk.outputs.apk_path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: changyuan-qxiu-apk
+          path: ${{ steps.find_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
